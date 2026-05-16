@@ -704,8 +704,8 @@ const getRevenueReport = async (req, res) => {
         SUM(amount) AS total_revenue,
         SUM(CASE WHEN payment_type = 'registration' THEN amount ELSE 0 END) AS registration_revenue,
         SUM(CASE WHEN payment_type = 'monthly' THEN amount ELSE 0 END) AS monthly_revenue
-       FROM payment_transactions
-       WHERE status = 'Paid'
+       FROM bookings
+       WHERE payment_status = 'Paid'
        GROUP BY DATE_FORMAT(paid_at, '%Y-%m')
        ORDER BY month_label ASC`
     );
@@ -716,8 +716,8 @@ const getRevenueReport = async (req, res) => {
         COALESCE(SUM(CASE WHEN payment_type = 'registration' THEN amount ELSE 0 END), 0) AS registration_revenue,
         COALESCE(SUM(CASE WHEN payment_type = 'monthly' THEN amount ELSE 0 END), 0) AS monthly_revenue,
         COUNT(*) AS transaction_count
-       FROM payment_transactions
-       WHERE status = 'Paid'`
+        FROM bookings
+       WHERE payment_status = 'Paid'`
     );
 
     return res.status(200).json({
@@ -913,6 +913,271 @@ const removeProperty = async (req, res) => {
   }
 };
 
+const getAnalytics = async (req, res) => {
+  try {
+    const [dashStats] = await pool.query(
+      `SELECT
+        COUNT(CASE WHEN role = 'partner' THEN 1 END) AS partners,
+        COUNT(CASE WHEN role = 'tourist' THEN 1 END) AS tourists,
+        COUNT(CASE WHEN role = 'admin' THEN 1 END) AS admins
+       FROM users`
+    );
+
+    const [propertyStats] = await pool.query(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
+        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+       FROM properties`
+    );
+
+    const [paymentStats] = await pool.query(
+      `SELECT
+        SUM(CASE WHEN registration_payment_status = 'Paid' THEN 1 ELSE 0 END) AS reg_paid,
+        SUM(CASE WHEN registration_payment_status = 'Unpaid' THEN 1 ELSE 0 END) AS reg_unpaid,
+        SUM(CASE WHEN monthly_payment_status = 'Paid' THEN 1 ELSE 0 END) AS monthly_paid,
+        SUM(CASE WHEN monthly_payment_status = 'Unpaid' THEN 1 ELSE 0 END) AS monthly_unpaid,
+        SUM(CASE WHEN monthly_payment_status = 'Free Trial' THEN 1 ELSE 0 END) AS free_trial
+       FROM properties`
+    );
+
+    const [bookingStats] = await pool.query(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN payment_status = 'Pending Payment' THEN 1 ELSE 0 END) AS payment_pending,
+        SUM(CASE WHEN booking_status = 'Pending Partner Approval' THEN 1 ELSE 0 END) AS approval_pending,
+        SUM(CASE WHEN booking_status = 'Approved' THEN 1 ELSE 0 END) AS approved
+       FROM bookings`
+    );
+
+    const [propertyTypeCount] = await pool.query(
+      `SELECT
+        property_type,
+        COUNT(*) AS count
+       FROM properties
+       WHERE status = 'approved'
+       GROUP BY property_type`
+    );
+
+    const [planDistribution] = await pool.query(
+      `SELECT
+        plan_type,
+        COUNT(*) AS count,
+        COUNT(CASE WHEN registration_payment_status = 'Paid' THEN 1 END) AS paid_properties
+       FROM properties
+       WHERE status = 'approved'
+       GROUP BY plan_type`
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        users: dashStats[0],
+        properties: propertyStats[0],
+        payments: paymentStats[0],
+        bookings: bookingStats[0],
+        propertyTypes: propertyTypeCount,
+        planDistribution: planDistribution,
+      },
+    });
+  } catch (error) {
+    console.error("Get analytics error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading analytics",
+      error: error.message,
+    });
+  }
+};
+
+const getPropertyTypeChart = async (req, res) => {
+  try {
+    const [data] = await pool.query(
+      `SELECT
+        property_type AS label,
+        COUNT(*) AS value
+       FROM properties
+       WHERE status = 'approved'
+       GROUP BY property_type
+       ORDER BY value DESC`
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: data,
+    });
+  } catch (error) {
+    console.error("Get property type chart error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading property type chart",
+      error: error.message,
+    });
+  }
+};
+
+const getPaymentStatusChart = async (req, res) => {
+  try {
+    const [data] = await pool.query(
+      `SELECT
+        'Registration - Paid' AS label,
+        SUM(CASE WHEN registration_payment_status = 'Paid' THEN 1 ELSE 0 END) AS value
+       FROM properties
+       UNION ALL
+       SELECT
+        'Registration - Unpaid' AS label,
+        SUM(CASE WHEN registration_payment_status = 'Unpaid' THEN 1 ELSE 0 END) AS value
+       FROM properties
+       UNION ALL
+       SELECT
+        'Monthly - Paid' AS label,
+        SUM(CASE WHEN monthly_payment_status = 'Paid' THEN 1 ELSE 0 END) AS value
+       FROM properties
+       UNION ALL
+       SELECT
+        'Monthly - Unpaid' AS label,
+        SUM(CASE WHEN monthly_payment_status = 'Unpaid' THEN 1 ELSE 0 END) AS value
+       FROM properties
+       UNION ALL
+       SELECT
+        'Free Trial' AS label,
+        SUM(CASE WHEN monthly_payment_status = 'Free Trial' THEN 1 ELSE 0 END) AS value
+       FROM properties`
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: data.filter((item) => item.value > 0),
+    });
+  } catch (error) {
+    console.error("Get payment status chart error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading payment status chart",
+      error: error.message,
+    });
+  }
+};
+
+const getRevenueChartData = async (req, res) => {
+  try {
+    const { months = 12 } = req.query;
+
+    const [data] = await pool.query(
+      `SELECT
+        DATE_FORMAT(created_at, '%Y-%m') AS month,
+        SUM(total_amount) AS revenue
+       FROM bookings
+       WHERE payment_status = 'Paid'
+       AND created_at >= DATE_SUB(NOW(), INTERVAL ? MONTH)
+       GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+       ORDER BY month ASC`,
+      [months]
+    );
+
+    return res.status(200).json({
+      success: true,
+      data
+    });
+
+  } catch (error) {
+    console.error("Get revenue chart data error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading revenue chart",
+      error: error.message,
+    });
+  }
+};
+
+const getBookingChartData = async (req, res) => {
+  try {
+    const { months = 6 } = req.query;
+
+    const [data] = await pool.query(
+      `SELECT
+        DATE_FORMAT(created_at, '%Y-%m') AS month,
+        COUNT(*) AS total_bookings,
+        SUM(CASE WHEN payment_status IN ('Completed', 'Paid') THEN 1 ELSE 0 END) AS paid_bookings,
+        SUM(CASE WHEN booking_status = 'Approved' THEN 1 ELSE 0 END) AS approved_bookings
+       FROM bookings
+       WHERE created_at >= DATE_SUB(NOW(), INTERVAL ? MONTH)
+       GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+       ORDER BY month ASC`,
+      [months]
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: data,
+    });
+  } catch (error) {
+    console.error("Get booking chart data error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading booking chart",
+      error: error.message,
+    });
+  }
+};
+
+const getUserGrowthChart = async (req, res) => {
+  try {
+    const { months = 12 } = req.query;
+
+    const [data] = await pool.query(
+      `SELECT
+        DATE_FORMAT(created_at, '%Y-%m') AS month,
+        COALESCE(SUM(CASE WHEN role = 'partner' THEN 1 ELSE 0 END), 0) AS partners,
+        COALESCE(SUM(CASE WHEN role = 'tourist' THEN 1 ELSE 0 END), 0) AS tourists
+       FROM users
+       WHERE created_at >= DATE_SUB(NOW(), INTERVAL ? MONTH)
+       GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+       ORDER BY month ASC`,
+      [months]
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: data,
+    });
+  } catch (error) {
+    console.error("Get user growth chart error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading user growth chart",
+      error: error.message,
+    });
+  }
+};
+
+const getPlanDistributionChart = async (req, res) => {
+  try {
+    const [data] = await pool.query(
+      `SELECT
+        plan_type AS label,
+        COUNT(*) AS value
+       FROM properties
+       WHERE status = 'approved'
+       GROUP BY plan_type
+       ORDER BY value DESC`
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: data,
+    });
+  } catch (error) {
+    console.error("Get plan distribution chart error:", error.message, error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while loading plan distribution chart",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getAdminDashboard,
   getPropertiesForAdmin,
@@ -932,4 +1197,11 @@ module.exports = {
   getPartners,
   getTourists,
   getBookings,
+  getAnalytics,
+  getPropertyTypeChart,
+  getPaymentStatusChart,
+  getRevenueChartData,
+  getBookingChartData,
+  getUserGrowthChart,
+  getPlanDistributionChart,
 };

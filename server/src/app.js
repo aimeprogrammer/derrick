@@ -16,6 +16,9 @@ const app = express();
 const allowedOrigins = [
   "http://localhost:5173",
   "http://localhost:5174",
+  "http://localhost:5175",
+  "http://localhost:5176",
+  "http://localhost:5177",
   // "https://e23-co2060-hotel-management-system.vercel.app",
   process.env.CLIENT_URL,
   process.env.ADMIN_CLIENT_URL,
@@ -45,7 +48,11 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.use("/uploads", express.static(path.join(__dirname, "../uploads")));
+//  Correct: Checks root public/hotel_photos
+app.use("/hotel_photos", express.static(path.join(__dirname, "../public/hotel_photos")));
+app.use("/uploads", express.static(path.join(__dirname, "../public/uploads")));
+                
+
 
 app.get("/", (req, res) => {
   res.send("Derrick Hotel Backend API");
@@ -94,7 +101,22 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   console.log("Allowed CORS origins:", allowedOrigins);
+});
+
+// Catch port-in-use or binding errors
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`❌ Error: Port ${PORT} is already in use. Try changing the PORT in your .env file.`);
+  } else {
+    console.error('❌ Server error:', err);
+  }
+  process.exit(1);
+});
+
+// Handle database or other unhandled promise rejections
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('❌ Unhandled Rejection at:', promise, 'reason:', reason);
 });

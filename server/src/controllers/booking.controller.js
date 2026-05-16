@@ -1,12 +1,11 @@
 const crypto = require("crypto");
 const pool = require("../config/db");
 
-const GUEST_COOKIE_NAME = "tourismhub_guest_id";
-
+const GUEST_COOKIE_NAME = "derrick_hotel_guest_id";
 const createBookingReference = () => {
   const now = Date.now();
   const random = Math.floor(1000 + Math.random() * 9000);
-  return `THLK-${now}-${random}`;
+  return `DRH-${now}-${random}`;
 };
 
 const parseCookies = (req) => {

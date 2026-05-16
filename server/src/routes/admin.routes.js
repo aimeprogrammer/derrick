@@ -19,6 +19,13 @@ const {
   getPartners,
   getTourists,
   getBookings,
+  getAnalytics,
+  getPropertyTypeChart,
+  getPaymentStatusChart,
+  getRevenueChartData,
+  getBookingChartData,
+  getUserGrowthChart,
+  getPlanDistributionChart,
 } = require("../controllers/admin.controller");
 
 const { protect } = require("../middleware/auth.middleware");
@@ -30,6 +37,13 @@ router.use(protect);
 router.use(allowRoles("admin"));
 
 router.get("/dashboard", getAdminDashboard);
+router.get("/analytics", getAnalytics);
+router.get("/analytics/property-types", getPropertyTypeChart);
+router.get("/analytics/payment-status", getPaymentStatusChart);
+router.get("/analytics/revenue", getRevenueChartData);
+router.get("/analytics/bookings", getBookingChartData);
+router.get("/analytics/user-growth", getUserGrowthChart);
+router.get("/analytics/plan-distribution", getPlanDistributionChart);
 
 router.get("/registration-payments", getRegistrationPayments);
 router.get("/monthly-payments", getMonthlyPayments);

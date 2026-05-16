@@ -2,7 +2,14 @@ const bcrypt = require("bcryptjs");
 const pool = require("../config/db");
 
 const buildUploadUrl = (req) =>
-  `${req.protocol}://${req.get("host")}/uploads/${req.file.filename}`;
+  `${req.protocol}://${req.get("host")}/hotel_photos/${req.file.filename}`;
+
+const buildImageUrl = (req, imageUrl) => {
+  if (!imageUrl) return null;
+  if (imageUrl.startsWith("http")) return imageUrl;
+  const host = req.get("host");
+  return `${req.protocol}://${host}/hotel_photos/${imageUrl}`;
+};
 
 const validateStrongPassword = (password) => {
   const value = String(password || "");
@@ -131,23 +138,46 @@ const getMyProperties = async (req, res) => {
   try {
     const [properties] = await pool.query(
       `SELECT 
-        p.*,
+        p.id,
+        p.name,
+        p.city,
+        p.district,
+        p.address,
+        p.description,
+        p.property_type,
+        p.status,
+        p.plan_type,
+        p.room_limit,
+        p.registration_payment_status,
+        p.monthly_payment_status,
+        p.created_at,
+        p.updated_at,
         COALESCE(SUM(r.total_rooms), 0) AS total_rooms_count,
         COUNT(DISTINCT r.id) AS room_type_count,
-        pp.image_url AS main_image
-       FROM properties p
-       LEFT JOIN rooms r ON p.id = r.property_id
-       LEFT JOIN property_photos pp ON p.id = pp.property_id AND pp.is_main = TRUE
-       WHERE p.partner_id = ?
-       GROUP BY p.id, pp.image_url
-       ORDER BY p.created_at DESC`,
+        (SELECT image_url FROM property_photos 
+         WHERE property_id = p.id AND is_main = TRUE 
+         LIMIT 1) AS main_image,
+        (SELECT MIN(price_per_night) FROM rooms 
+         WHERE property_id = p.id AND available_rooms > 0) AS starting_price
+      FROM properties p
+      LEFT JOIN rooms r ON p.id = r.property_id
+      WHERE p.partner_id = ?
+      GROUP BY p.id
+      ORDER BY p.created_at DESC`,
       [req.user.id]
     );
 
+    // Process image URLs
+    const processedProperties = properties.map(prop => ({
+      ...prop,
+      main_image: buildImageUrl(req, prop.main_image),
+      starting_price: prop.starting_price || 0
+    }));
+
     return res.status(200).json({
       success: true,
-      count: properties.length,
-      data: properties,
+      count: processedProperties.length,
+      data: processedProperties,
     });
   } catch (error) {
     console.error("Get my properties error:", error);
@@ -155,6 +185,7 @@ const getMyProperties = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Server error while getting partner properties",
+      error: error.message,
     });
   }
 };
@@ -166,7 +197,8 @@ const getMyPropertyById = async (req, res) => {
     const [properties] = await pool.query(
       `SELECT 
         p.*,
-        COALESCE(SUM(r.total_rooms), 0) AS total_rooms_count
+        COALESCE(SUM(r.total_rooms), 0) AS total_rooms_count,
+        (SELECT MIN(price_per_night) FROM rooms WHERE property_id = p.id) AS starting_price
        FROM properties p
        LEFT JOIN rooms r ON p.id = r.property_id
        WHERE p.id = ? AND p.partner_id = ?
@@ -184,13 +216,60 @@ const getMyPropertyById = async (req, res) => {
     const [rooms] = await pool.query(
       `SELECT 
         r.*,
-        rp.image_url AS main_image
+        (SELECT image_url FROM room_photos 
+         WHERE room_id = r.id AND is_main = TRUE 
+         LIMIT 1) AS main_image,
+        (SELECT COUNT(*) FROM room_photos WHERE room_id = r.id) AS photo_count
        FROM rooms r
-       LEFT JOIN room_photos rp ON r.id = rp.room_id AND rp.is_main = TRUE
        WHERE r.property_id = ?
        ORDER BY r.id ASC`,
       [id]
     );
+
+    // Get full room photos
+    const roomsWithPhotos = [];
+    for (const room of rooms) {
+      const [roomPhotos] = await pool.query(
+        `SELECT id, image_url, is_main 
+         FROM room_photos 
+         WHERE room_id = ?
+         ORDER BY is_main DESC, id ASC`,
+        [room.id]
+      );
+      
+      const processedPhotos = roomPhotos.map(p => ({
+        ...p,
+        image_url: buildImageUrl(req, p.image_url)
+      }));
+
+      // Fallback for partner dashboard visibility
+      if (processedPhotos.length === 0) {
+        const rt = (room.room_type || "").toLowerCase();
+        const fallbackUrl = rt.includes('standard') 
+          ? 'https://images.unsplash.com/photo-1566665797739-1674de7a421a'
+          : rt.includes('deluxe')
+          ? 'https://images.unsplash.com/photo-1590490360182-c33d57733427'
+          : rt.includes('executive') || rt.includes('suite')
+          ? 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b'
+          : 'https://images.unsplash.com/photo-1566073771259-6a8506099945';
+        
+        processedPhotos.push({
+          id: null,
+          image_url: fallbackUrl,
+          is_main: 1
+        });
+      }
+
+      const mainPhoto = processedPhotos.find(p => p.is_main === 1) || processedPhotos[0];
+
+      roomsWithPhotos.push({
+        ...room,
+        main_photo: mainPhoto?.image_url,
+        main_image: mainPhoto?.image_url,
+        image_url: mainPhoto?.image_url,
+        photos: processedPhotos
+      });
+    }
 
     const [photos] = await pool.query(
       `SELECT *
@@ -199,6 +278,11 @@ const getMyPropertyById = async (req, res) => {
        ORDER BY is_main DESC, id ASC`,
       [id]
     );
+
+    const processedPhotos = photos.map(photo => ({
+      ...photo,
+      image_url: buildImageUrl(req, photo.image_url)
+    }));
 
     const [policies] = await pool.query(
       `SELECT *
@@ -211,9 +295,10 @@ const getMyPropertyById = async (req, res) => {
       success: true,
       data: {
         ...properties[0],
-        rooms,
-        photos,
+        rooms: roomsWithPhotos,
+        photos: processedPhotos,
         policies: policies[0] || null,
+        starting_price: properties[0].starting_price || 0
       },
     });
   } catch (error) {
@@ -222,6 +307,7 @@ const getMyPropertyById = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Server error while getting property details",
+      error: error.message,
     });
   }
 };
@@ -259,6 +345,14 @@ const createProperty = async (req, res) => {
       });
     }
 
+    if (!property_password) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        message: "Property password is required",
+      });
+    }
+
     const propertyPasswordError = validateStrongPassword(property_password);
 
     if (propertyPasswordError) {
@@ -292,7 +386,7 @@ const createProperty = async (req, res) => {
 
       return res.status(400).json({
         success: false,
-        message: `${selectedPlan.plan_name} allows maximum ${selectedPlan.room_limit} rooms`,
+        message: `${selectedPlan.plan_name} allows maximum ${selectedPlan.room_limit} rooms. You have ${totalRooms} rooms.`,
       });
     }
 
@@ -352,7 +446,7 @@ const createProperty = async (req, res) => {
     const propertyId = propertyResult.insertId;
     const createdRooms = [];
 
-    if (Array.isArray(rooms)) {
+    if (Array.isArray(rooms) && rooms.length > 0) {
       for (let i = 0; i < rooms.length; i += 1) {
         const room = rooms[i];
 
@@ -398,7 +492,7 @@ const createProperty = async (req, res) => {
       }
     }
 
-    if (Array.isArray(photos)) {
+    if (Array.isArray(photos) && photos.length > 0) {
       for (let i = 0; i < photos.length; i += 1) {
         const photo = photos[i];
 
@@ -769,7 +863,6 @@ const uploadIntroPropertyPhoto = async (req, res) => {
 
     if (!req.file) {
       await connection.rollback();
-
       return res.status(400).json({
         success: false,
         message: "Intro image file is required",
@@ -783,7 +876,6 @@ const uploadIntroPropertyPhoto = async (req, res) => {
 
     if (properties.length === 0) {
       await connection.rollback();
-
       return res.status(404).json({
         success: false,
         message: "Property not found or you do not own this property",
@@ -792,37 +884,33 @@ const uploadIntroPropertyPhoto = async (req, res) => {
 
     const imageUrl = buildUploadUrl(req);
 
-    if (slot === 1 || slot === 2) {
-      const [introPhotos] = await connection.query(
-        `SELECT id
-         FROM property_photos
+    // Insert the new intro photo
+    await connection.query(
+      `INSERT INTO property_photos (property_id, image_url, is_main)
+       VALUES (?, ?, FALSE)`,
+      [id, imageUrl]
+    );
+
+    // Keep up to 4 intro photos (non-main) to support the frontend gallery
+    if (slot >= 1 && slot <= 4) {
+      // Get non-main photos for this property
+      const [nonMainPhotos] = await connection.query(
+        `SELECT id FROM property_photos
          WHERE property_id = ? AND is_main = FALSE
-         ORDER BY id ASC`,
+         ORDER BY created_at DESC, id DESC`,
         [id]
       );
 
-      const existingPhoto = introPhotos[slot - 1];
-
-      if (existingPhoto) {
-        await connection.query(
-          `UPDATE property_photos
-           SET image_url = ?
-           WHERE id = ? AND property_id = ?`,
-          [imageUrl, existingPhoto.id, id]
-        );
-      } else {
-        await connection.query(
-          `INSERT INTO property_photos (property_id, image_url, is_main)
-           VALUES (?, ?, FALSE)`,
-          [id, imageUrl]
-        );
+      // Delete extras beyond the first 4
+      if (nonMainPhotos.length > 4) {
+        const idsToDelete = nonMainPhotos.slice(4).map(p => p.id);
+        if (idsToDelete.length > 0) {
+          await connection.query(
+            `DELETE FROM property_photos WHERE id IN (?)`,
+            [idsToDelete]
+          );
+        }
       }
-    } else {
-      await connection.query(
-        `INSERT INTO property_photos (property_id, image_url, is_main)
-         VALUES (?, ?, FALSE)`,
-        [id, imageUrl]
-      );
     }
 
     await connection.commit();
@@ -837,12 +925,12 @@ const uploadIntroPropertyPhoto = async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-
     console.error("Upload intro property photo error:", error);
 
     return res.status(500).json({
       success: false,
       message: "Server error while uploading property photo",
+      error: error.message,
     });
   } finally {
     connection.release();
@@ -958,6 +1046,7 @@ const addRoomToMyProperty = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Server error while adding room",
+      error: error.message,
     });
   }
 };
@@ -1150,8 +1239,8 @@ const payRegistrationFee = async (req, res) => {
           "Partner paid registration fee",
         ]
       );
-    } catch {
-      // Keeps old DB safe if payment_transactions table was not created yet.
+    } catch (err) {
+      console.warn("Payment transaction insert skipped:", err.message);
     }
 
     await connection.commit();
@@ -1222,8 +1311,8 @@ const payMonthlyFee = async (req, res) => {
           "Partner paid monthly fee",
         ]
       );
-    } catch {
-      // Keeps old DB safe if payment_transactions table was not created yet.
+    } catch (err) {
+      console.warn("Payment transaction insert skipped:", err.message);
     }
 
     await connection.commit();
@@ -1333,8 +1422,7 @@ const changePropertyPlan = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message:
-        "Property version changed successfully. Monthly started date reset from today.",
+      message: "Property version changed successfully. Monthly started date reset from today.",
     });
   } catch (error) {
     await connection.rollback();
